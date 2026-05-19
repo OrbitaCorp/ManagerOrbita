@@ -364,6 +364,28 @@ async function logAIUsage(data: {
 }
 
 // ============================================================
+// GET FIRST AVAILABLE MODEL for a task type
+// ============================================================
+
+export function getFirstAvailableModel(taskType: AITaskType = 'chat'): LanguageModel {
+  const chain = PROVIDER_CHAINS[taskType] || PROVIDER_CHAINS.chat;
+  for (const modelKey of chain) {
+    const model = AI_MODELS[modelKey];
+    if (model && isProviderConfigured(model.provider)) {
+      try { return createModel(modelKey); } catch { continue; }
+    }
+  }
+  // Fallback: try any configured provider
+  for (const modelKey of Object.keys(AI_MODELS)) {
+    const model = AI_MODELS[modelKey];
+    if (model && isProviderConfigured(model.provider)) {
+      try { return createModel(modelKey); } catch { continue; }
+    }
+  }
+  throw new Error('No AI providers configured. Add at least one API key to .env.local');
+}
+
+// ============================================================
 // QUICK HELPERS for common tasks
 // ============================================================
 
