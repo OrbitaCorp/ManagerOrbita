@@ -1,0 +1,108 @@
+version: '3.9'
+
+# ============================================================
+# ORBITA MANAGER - Docker Compose
+# MVP Development Stack
+# ============================================================
+
+services:
+  # ── Web App (Next.js) ─────────────────────────────────────
+  app:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: production
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}
+      GROQ_API_KEY: ${GROQ_API_KEY}
+      GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY}
+      OLLAMA_BASE_URL: http://ollama:11434
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
+    depends_on:
+      - redis
+      - ollama
+    restart: unless-stopped
+    networks:
+      - orbita
+
+  # ── Redis (Caching + Pub/Sub) ─────────────────────────────
+  redis:
+    image: redis:7-alpine
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    networks:
+      - orbita
+
+  # ── Ollama (Local AI - 100% Free) ─────────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities: [gpu]
+              count: all
+    restart: unless-stopped
+    networks:
+      - orbita
+
+  # ── Ollama Model Puller (Auto-download models) ────────────
+  ollama-pull:
+    image: curlimages/curl:latest
+    depends_on:
+      - ollama
+    entrypoint: >
+      sh -c "
+        echo 'Waiting for Ollama...' &&
+        sleep 10 &&
+        curl -X POST http://ollama:11434/api/pull -d '{\"name\":\"llama3.2\"}' &&
+        curl -X POST http://ollama:11434/api/pull -d '{\"name\":\"gemma2\"}' &&
+        curl -X POST http://ollama:11434/api/pull -d '{\"name\":\"qwen2.5\"}' &&
+        echo 'Models downloaded!'
+      "
+    networks:
+      - orbita
+
+  # ── Nginx (Reverse Proxy + SSL) ───────────────────────────
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - certbot_certs:/etc/letsencrypt:ro
+    depends_on:
+      - app
+    restart: unless-stopped
+    networks:
+      - orbita
+    profiles:
+      - production
+
+volumes:
+  redis_data:
+  ollama_models:
+  certbot_certs:
+
+networks:
+  orbita:
+    driver: bridge
