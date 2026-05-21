@@ -5,18 +5,18 @@ import { createSprint, createTask, assignTask, moveTask, calculateVelocity, gene
 export async function POST(req: NextRequest) {
   try {
     const supabase = await createServerSupabase();
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
     const body = await req.json();
     const { action, ...params } = body;
 
     switch (action) {
       case 'createSprint':
-        return NextResponse.json(await createSprint({ ...params, createdBy: session.user.id }));
+        return NextResponse.json(await createSprint({ ...params, createdBy: user.id }));
 
       case 'createTask':
-        return NextResponse.json({ task: await createTask({ ...params, createdBy: session.user.id }) });
+        return NextResponse.json({ task: await createTask({ ...params, createdBy: user.id }) });
 
       case 'assignTask':
         return NextResponse.json(await assignTask(params));

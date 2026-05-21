@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   LayoutDashboard, FolderKanban, Zap, MessageSquare, BarChart3,
   Video, Settings, Bell, ChevronDown, Plus, Bot, Users,
@@ -38,12 +38,31 @@ interface SidebarProps {
   notificationCount?: number;
 }
 
-export function Sidebar({ workspace, user, notificationCount = 0 }: SidebarProps) {
+export function Sidebar({ workspace, user }: SidebarProps) {
   const pathname = usePathname();
   const { theme, setTheme } = useTheme();
   const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+  useEffect(() => setMounted(true), []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const fetch$ = async () => {
+      try {
+        const res = await fetch('/api/notifications?count=true');
+        if (res.ok && !cancelled) {
+          const data = await res.json();
+          setUnreadCount(data.count ?? 0);
+        }
+      } catch { /* ignore */ }
+    };
+    fetch$();
+    const interval = setInterval(fetch$, 60000);
+    return () => { cancelled = true; clearInterval(interval); };
+  }, []); // mount only — 60s poll is enough for a badge
 
   const handleSignOut = async () => {
     const supabase = createClientSupabase();
@@ -150,11 +169,23 @@ export function Sidebar({ workspace, user, notificationCount = 0 }: SidebarProps
             </div>
           )}
           <div className="flex items-center gap-1">
+            <Link
+              href="/dashboard"
+              className="relative p-1.5 text-white/40 hover:text-white transition-colors rounded-md hover:bg-white/10"
+              title="Notificaciones"
+            >
+              <Bell size={14} />
+              {unreadCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] bg-red-500 text-white text-[9px] font-bold rounded-full flex items-center justify-center px-0.5 leading-none">
+                  {unreadCount > 9 ? '9+' : unreadCount}
+                </span>
+              )}
+            </Link>
             <button
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
               className="p-1.5 text-white/40 hover:text-white transition-colors rounded-md hover:bg-white/10"
             >
-              {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+              {mounted ? (theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />) : <Moon size={14} />}
             </button>
             <button
               onClick={handleSignOut}

@@ -5,6 +5,7 @@
 import { quickGenerate } from '@/lib/ai/router';
 import { createServerSupabase } from '@/lib/supabase/server';
 import { createSprint, createTask } from './scrum';
+import { saveMeetingToKnowledge } from './knowledge';
 
 const MEETING_SYSTEM_PROMPT = `Eres un asistente experto en facilitación de reuniones y gestión de proyectos.
 Respondes en español. Eres conciso, preciso y orientado a acciones.
@@ -198,6 +199,23 @@ Responde con JSON:
       createdTasks = (await Promise.all(taskPromises)).filter(Boolean);
     }
 
+    // Auto-save meeting summary to project knowledge base
+    if (params.projectId) {
+      try {
+        const { data: meeting } = await supabase.from('meetings').select('title').eq('id', params.meetingId).single();
+        await saveMeetingToKnowledge({
+          projectId: params.projectId,
+          workspaceId: params.workspaceId,
+          meetingTitle: meeting?.title || 'Reunión',
+          summary,
+          decisions: actionItemsData.decisions,
+          actionItems: actionItemsData.action_items,
+        });
+      } catch {
+        // Non-critical: continue even if knowledge save fails
+      }
+    }
+
     // Update meeting with all AI-generated data
     await supabase.from('meetings').update({
       ai_summary: summary,
@@ -331,4 +349,113 @@ Responde con JSON:
   } catch {
     return { action_items: [] };
   }
+}
+
+// ============================================================
+// CANCEL MEETING
+// ============================================================
+
+export async function cancelMeeting(params: {
+  meetingId: string;
+  workspaceId: string;
+  accessToken?: string;
+  sendNotifications?: boolean;
+}) {
+  const supabase = await createServerSupabase();
+
+  // Get meeting to retrieve Google Calendar event ID
+  const { data: meeting, error: fetchError } = await supabase
+    .from('meetings')
+    .select('id, title, google_calendar_event_id, status')
+    .eq('id', params.meetingId)
+    .eq('workspace_id', params.workspaceId)
+    .single();
+
+  if (fetchError || !meeting) throw new Error('Reunión no encontrada');
+  if (meeting.status === 'cancelled') throw new Error('La reunión ya estaba cancelada');
+
+  // Cancel in Google Calendar if we have the event ID and token
+  if (meeting.google_calendar_event_id && params.accessToken) {
+    try {
+      const { cancelGoogleMeet } = await import('@/lib/google/calendar');
+      await cancelGoogleMeet({
+        calendarEventId: meeting.google_calendar_event_id,
+        accessToken: params.accessToken,
+        sendCancellationEmails: params.sendNotifications !== false,
+      });
+    } catch (e) {
+      console.warn('Google Calendar cancel failed:', e);
+    }
+  }
+
+  // Mark as cancelled in DB
+  const { error } = await supabase
+    .from('meetings')
+    .update({ status: 'cancelled', updated_at: new Date().toISOString() })
+    .eq('id', params.meetingId);
+
+  if (error) throw new Error(error.message);
+  return { cancelled: true, title: meeting.title };
+}
+
+// ============================================================
+// RESCHEDULE MEETING
+// ============================================================
+
+export async function rescheduleMeeting(params: {
+  meetingId: string;
+  workspaceId: string;
+  newStart: string;
+  newEnd: string;
+  newTitle?: string;
+  accessToken?: string;
+  notifyAttendees?: boolean;
+}) {
+  const supabase = await createServerSupabase();
+
+  const { data: meeting, error: fetchError } = await supabase
+    .from('meetings')
+    .select('id, title, google_calendar_event_id, status')
+    .eq('id', params.meetingId)
+    .eq('workspace_id', params.workspaceId)
+    .single();
+
+  if (fetchError || !meeting) throw new Error('Reunión no encontrada');
+  if (meeting.status === 'cancelled') throw new Error('No se puede reprogramar una reunión cancelada');
+
+  let newMeetUrl: string | null = null;
+
+  // Update in Google Calendar
+  if (meeting.google_calendar_event_id && params.accessToken) {
+    try {
+      const { rescheduleGoogleMeet } = await import('@/lib/google/calendar');
+      const result = await rescheduleGoogleMeet({
+        calendarEventId: meeting.google_calendar_event_id,
+        newStartTime: params.newStart,
+        newEndTime: params.newEnd,
+        newTitle: params.newTitle,
+        accessToken: params.accessToken,
+        notifyAttendees: params.notifyAttendees !== false,
+      });
+      newMeetUrl = result.meetUrl;
+    } catch (e) {
+      console.warn('Google Calendar reschedule failed:', e);
+    }
+  }
+
+  const { data: updated, error } = await supabase
+    .from('meetings')
+    .update({
+      scheduled_start: params.newStart,
+      scheduled_end: params.newEnd,
+      ...(params.newTitle ? { title: params.newTitle } : {}),
+      ...(newMeetUrl ? { google_meet_url: newMeetUrl } : {}),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', params.meetingId)
+    .select()
+    .single();
+
+  if (error) throw new Error(error.message);
+  return updated;
 }

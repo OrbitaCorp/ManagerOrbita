@@ -115,6 +115,8 @@ export async function createTask(params: {
   aiEnhance?: boolean;
   source?: string;
   createdBy?: string;
+  labels?: string[];
+  status?: string;
 }) {
   const supabase = await createServerSupabase();
   const { aiEnhance } = params;
@@ -163,7 +165,8 @@ Responde con JSON:
       ai_generated: aiEnhance || false,
       source: params.source || 'manual',
       created_by: params.createdBy,
-      status: params.sprintId ? 'todo' : 'backlog',
+      labels: params.labels || [],
+      status: params.status || (params.sprintId ? 'todo' : 'backlog'),
     })
     .select()
     .single();

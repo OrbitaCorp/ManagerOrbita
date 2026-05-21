@@ -1,19 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerSupabase } from '@/lib/supabase/server';
-import { createMeeting, processMeetingTranscript, summarizeMeeting, generateActionItems } from '@/lib/mcp/meeting';
+import { createMeeting, processMeetingTranscript, summarizeMeeting, generateActionItems, cancelMeeting, rescheduleMeeting } from '@/lib/mcp/meeting';
 
 export async function POST(req: NextRequest) {
   try {
     const supabase = await createServerSupabase();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+    // provider_token only available from session cookie
     const { data: { session } } = await supabase.auth.getSession();
-    if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
     const body = await req.json();
     const { action, ...params } = body;
 
     switch (action) {
       case 'createMeeting':
-        return NextResponse.json(await createMeeting({ ...params, organizerId: session.user.id }));
+        return NextResponse.json(await createMeeting({ ...params, organizerId: user.id }));
 
       case 'processTranscript':
         return NextResponse.json(await processMeetingTranscript(params));
@@ -23,6 +26,18 @@ export async function POST(req: NextRequest) {
 
       case 'generateActionItems':
         return NextResponse.json(await generateActionItems(params));
+
+      case 'cancelMeeting':
+        return NextResponse.json(await cancelMeeting({
+          ...params,
+          accessToken: session?.provider_token as string | undefined,
+        }));
+
+      case 'rescheduleMeeting':
+        return NextResponse.json(await rescheduleMeeting({
+          ...params,
+          accessToken: session?.provider_token as string | undefined,
+        }));
 
       default:
         return NextResponse.json({ error: `Unknown action: ${action}` }, { status: 400 });

@@ -1,14 +1,15 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { Sparkles, Mail, Lock, Eye, EyeOff, Chrome } from 'lucide-react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Sparkles, Mail, Lock, Eye, EyeOff, Chrome, AlertCircle } from 'lucide-react';
 import { createClientSupabase } from '@/lib/supabase/client';
 import { toast } from 'sonner';
 
 export default function LoginPage() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const supabase = createClientSupabase();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -16,9 +17,29 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
 
+  useEffect(() => {
+    const error = searchParams.get('error');
+    const domain = searchParams.get('domain');
+    if (error === 'domain-not-allowed' && domain) {
+      toast.error(`Solo se permiten cuentas @${domain}`, { duration: 6000 });
+    } else if (error === 'auth-failed') {
+      toast.error('Error al iniciar sesión. Intentá de nuevo.');
+    }
+  }, [searchParams]);
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
+
+    const allowedDomain = process.env.NEXT_PUBLIC_ALLOWED_EMAIL_DOMAIN;
+    if (allowedDomain) {
+      const emailDomain = email.split('@')[1]?.toLowerCase();
+      if (emailDomain !== allowedDomain.toLowerCase()) {
+        toast.error(`Solo se permiten cuentas @${allowedDomain}`);
+        setLoading(false);
+        return;
+      }
+    }
 
     const { error } = await supabase.auth.signInWithPassword({ email, password });
 
@@ -39,7 +60,17 @@ export default function LoginPage() {
       provider: 'google',
       options: {
         redirectTo: `${window.location.origin}/api/auth/callback`,
-        scopes: 'email profile https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/gmail.send',
+        scopes: [
+            'email',
+            'profile',
+            'https://www.googleapis.com/auth/calendar',
+            'https://www.googleapis.com/auth/gmail.send',
+            'https://www.googleapis.com/auth/drive.file',
+            'https://www.googleapis.com/auth/documents',
+            'https://www.googleapis.com/auth/spreadsheets',
+            'https://www.googleapis.com/auth/presentations',
+            'https://www.googleapis.com/auth/contacts.readonly',
+          ].join(' '),
       },
     });
     if (error) { toast.error(error.message); setGoogleLoading(false); }
@@ -59,7 +90,16 @@ export default function LoginPage() {
       </div>
 
       <h2 className="text-2xl font-bold mb-1">Iniciar sesión</h2>
-      <p className="text-muted-foreground text-sm mb-6">Bienvenido de vuelta a tu espacio de trabajo</p>
+      <p className="text-muted-foreground text-sm mb-4">Bienvenido de vuelta a tu espacio de trabajo</p>
+
+      {process.env.NEXT_PUBLIC_ALLOWED_EMAIL_DOMAIN && (
+        <div className="flex items-center gap-2 px-3 py-2 bg-indigo-500/10 border border-indigo-500/20 rounded-lg mb-4">
+          <AlertCircle size={14} className="text-indigo-400 flex-shrink-0" />
+          <p className="text-xs text-indigo-300">
+            Solo cuentas <span className="font-semibold">@{process.env.NEXT_PUBLIC_ALLOWED_EMAIL_DOMAIN}</span>
+          </p>
+        </div>
+      )}
 
       {/* Google OAuth */}
       <button
@@ -89,7 +129,7 @@ export default function LoginPage() {
               type="email"
               value={email}
               onChange={e => setEmail(e.target.value)}
-              placeholder="tu@empresa.com"
+              placeholder={`tu@${process.env.NEXT_PUBLIC_ALLOWED_EMAIL_DOMAIN || 'empresa.com'}`}
               required
               className="w-full pl-9 pr-4 py-2.5 bg-muted/50 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary transition-all"
             />

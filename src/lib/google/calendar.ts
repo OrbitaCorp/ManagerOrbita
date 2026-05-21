@@ -72,6 +72,59 @@ export async function createGoogleMeet(params: {
   };
 }
 
+export async function cancelGoogleMeet(params: {
+  calendarEventId: string;
+  accessToken: string;
+  sendCancellationEmails?: boolean;
+}): Promise<void> {
+  const auth = getOAuth2Client(params.accessToken);
+  const calendar = google.calendar({ version: 'v3', auth });
+
+  await calendar.events.delete({
+    calendarId: 'primary',
+    eventId: params.calendarEventId,
+    sendUpdates: params.sendCancellationEmails !== false ? 'all' : 'none',
+  });
+}
+
+export async function rescheduleGoogleMeet(params: {
+  calendarEventId: string;
+  newStartTime: string;
+  newEndTime: string;
+  accessToken: string;
+  newTitle?: string;
+  notifyAttendees?: boolean;
+}): Promise<{ meetUrl: string | null; calendarLink: string | null }> {
+  const auth = getOAuth2Client(params.accessToken);
+  const calendar = google.calendar({ version: 'v3', auth });
+
+  // Get the existing event to preserve attendees, description, conference data
+  const existing = await calendar.events.get({
+    calendarId: 'primary',
+    eventId: params.calendarEventId,
+  });
+
+  const updatedEvent = await calendar.events.patch({
+    calendarId: 'primary',
+    eventId: params.calendarEventId,
+    sendUpdates: params.notifyAttendees !== false ? 'all' : 'none',
+    requestBody: {
+      ...(params.newTitle ? { summary: params.newTitle } : {}),
+      start: { dateTime: params.newStartTime, timeZone: existing.data.start?.timeZone || 'UTC' },
+      end: { dateTime: params.newEndTime, timeZone: existing.data.end?.timeZone || 'UTC' },
+    },
+  });
+
+  const meetUrl = updatedEvent.data.conferenceData?.entryPoints?.find(
+    ep => ep.entryPointType === 'video'
+  )?.uri || null;
+
+  return {
+    meetUrl,
+    calendarLink: updatedEvent.data.htmlLink || null,
+  };
+}
+
 export async function getUserCalendarEvents(params: {
   accessToken: string;
   refreshToken?: string;

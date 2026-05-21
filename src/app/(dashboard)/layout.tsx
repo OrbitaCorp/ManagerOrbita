@@ -4,15 +4,15 @@ import { Sidebar } from '@/components/layout/sidebar';
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const supabase = await createServerSupabase();
-  const { data: { session } } = await supabase.auth.getSession();
+  const { data: { user } } = await supabase.auth.getUser();
 
-  if (!session) redirect('/login');
+  if (!user) redirect('/login');
 
   const [{ data: profile }, { data: workspaceMember }] = await Promise.all([
-    supabase.from('profiles').select('*').eq('id', session.user.id).single(),
+    supabase.from('profiles').select('*').eq('id', user.id).single(),
     supabase.from('workspace_members')
       .select('*, workspaces(*)')
-      .eq('user_id', session.user.id)
+      .eq('user_id', user.id)
       .eq('is_active', true)
       .limit(1)
       .single(),

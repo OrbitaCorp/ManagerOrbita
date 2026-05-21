@@ -3,11 +3,13 @@
 import { useState, useRef, useEffect } from 'react';
 import { useChat } from 'ai/react';
 import type { Message, ToolInvocation } from 'ai';
+import { createClientSupabase } from '@/lib/supabase/client';
 import {
   Bot, Send, Sparkles, User, RefreshCw, Zap, Video,
   AlertTriangle, BarChart3, Target, CheckCircle2, Copy,
-  Cpu, Mail, TrendingUp, Plus, Shield, Users, FileText,
-  Calendar, Activity, ArrowRight, ExternalLink
+  Mail, TrendingUp, Plus, Shield, Users, FileText,
+  Activity, ArrowRight, ExternalLink,
+  Paperclip, X, Image, File, Database, Loader2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
@@ -25,6 +27,7 @@ const TOOL_CONFIG: Record<string, { icon: React.ReactNode; label: string; color:
   detectBlockers:      { icon: <AlertTriangle size={12} />, label: 'Detectar Blockers', color: 'text-orange-400' },
   generateDailySummary:{ icon: <BarChart3 size={12} />,   label: 'Daily Summary',       color: 'text-green-400' },
   generateRetrospective:{ icon: <FileText size={12} />,  label: 'Retrospectiva',       color: 'text-pink-400' },
+  saveToKnowledge:      { icon: <Database size={12} />,  label: 'Guardar en Repositorio', color: 'text-emerald-400' },
   calculateVelocity:   { icon: <TrendingUp size={12} />,  label: 'Velocidad',           color: 'text-emerald-400' },
   createMeeting:       { icon: <Video size={12} />,       label: 'Crear Reunión',       color: 'text-blue-400' },
   detectRisk:          { icon: <Shield size={12} />,      label: 'Analizar Riesgo',     color: 'text-red-400' },
@@ -189,6 +192,45 @@ function MessageBubble({ msg }: { msg: Message }) {
 }
 
 // ──────────────────────────────────────────────────────────
+// FILE ATTACHMENT HELPERS
+// ──────────────────────────────────────────────────────────
+interface AttachedFile {
+  id: string;
+  name: string;
+  size: number;
+  content: string;
+  loading: boolean;
+  error?: string;
+}
+
+const FILE_TYPE_CONFIG: Record<string, { icon: React.ReactNode; color: string; bg: string }> = {
+  pdf:  { icon: <FileText size={12} />,  color: 'text-red-400',    bg: 'bg-red-500/10 border-red-500/30' },
+  docx: { icon: <FileText size={12} />,  color: 'text-blue-400',   bg: 'bg-blue-500/10 border-blue-500/30' },
+  doc:  { icon: <FileText size={12} />,  color: 'text-blue-400',   bg: 'bg-blue-500/10 border-blue-500/30' },
+  txt:  { icon: <File size={12} />,      color: 'text-amber-400',  bg: 'bg-amber-500/10 border-amber-500/30' },
+  md:   { icon: <File size={12} />,      color: 'text-amber-400',  bg: 'bg-amber-500/10 border-amber-500/30' },
+  jpg:  { icon: <Image size={12} />,     color: 'text-purple-400', bg: 'bg-purple-500/10 border-purple-500/30' },
+  jpeg: { icon: <Image size={12} />,     color: 'text-purple-400', bg: 'bg-purple-500/10 border-purple-500/30' },
+  png:  { icon: <Image size={12} />,     color: 'text-purple-400', bg: 'bg-purple-500/10 border-purple-500/30' },
+  gif:  { icon: <Image size={12} />,     color: 'text-purple-400', bg: 'bg-purple-500/10 border-purple-500/30' },
+  webp: { icon: <Image size={12} />,     color: 'text-purple-400', bg: 'bg-purple-500/10 border-purple-500/30' },
+};
+const TEXT_EXTS = new Set(['txt','md','js','ts','tsx','jsx','css','json','html','xml','py','java','go','rs','c','cpp','cs','rb','php','sh','yaml','yml','env','sql']);
+const SERVER_EXTS = new Set(['pdf','docx','doc']);
+const IMAGE_EXTS = new Set(['jpg','jpeg','png','gif','webp','svg']);
+
+function getFileTypeConfig(name: string) {
+  const ext = name.split('.').pop()?.toLowerCase() || '';
+  return FILE_TYPE_CONFIG[ext] ?? { icon: <File size={12} />, color: 'text-muted-foreground', bg: 'bg-muted border-border' };
+}
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes}B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)}KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+}
+
+// ──────────────────────────────────────────────────────────
 // MAIN CHAT INTERFACE
 // ──────────────────────────────────────────────────────────
 interface AIChatProps {
@@ -200,24 +242,83 @@ interface AIChatProps {
 }
 
 export function AIChatInterface({ workspaceId, channelId, userId, initialMessages = [], projectId }: AIChatProps) {
+  const supabase = createClientSupabase();
+
   // Convert DB messages to useChat format
-  const seedMessages: Message[] = initialMessages.slice(-20).map(m => ({
+  const seedMessages: Message[] = initialMessages.slice(-40).map(m => ({
     id: m.id,
     role: m.is_ai_response ? 'assistant' : 'user',
     content: m.content,
     createdAt: new Date(m.created_at),
   }));
 
-  const { messages, input, handleInputChange, handleSubmit, isLoading, append } = useChat({
+  const saveMessage = async (content: string, isAI: boolean) => {
+    if (!channelId || !content.trim()) return;
+    try {
+      await supabase.from('chat_messages').insert({
+        channel_id: channelId,
+        workspace_id: workspaceId,
+        user_id: userId,
+        content,
+        is_ai_response: isAI,
+      });
+    } catch { /* non-critical */ }
+  };
+
+  const { messages, input, handleInputChange, handleSubmit, setInput, isLoading, append } = useChat({
     api: '/api/ai/chat',
     body: { workspaceId, channelId, projectId },
     initialMessages: seedMessages,
     onError: () => toast.error('Error al conectar con la IA'),
+    onFinish: (message) => {
+      saveMessage(message.content, true);
+    },
   });
 
   const [showCommands, setShowCommands] = useState(false);
+  const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const processFile = async (file: File) => {
+    const id = `${file.name}-${Date.now()}`;
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    setAttachedFiles(prev => [...prev, { id, name: file.name, size: file.size, content: '', loading: true }]);
+
+    try {
+      let content = '';
+      if (TEXT_EXTS.has(ext)) {
+        content = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = (e) => resolve((e.target?.result as string) || '');
+          reader.readAsText(file);
+        });
+      } else if (SERVER_EXTS.has(ext)) {
+        const formData = new FormData();
+        formData.append('file', file);
+        const res = await fetch('/api/ai/extract', { method: 'POST', body: formData });
+        const data = await res.json();
+        if (data.error) throw new Error(data.error);
+        content = data.text || '';
+      } else if (IMAGE_EXTS.has(ext)) {
+        content = `[Imagen adjunta: ${file.name}]`;
+      } else {
+        content = `[Archivo adjunto: ${file.name} — tipo no compatible para extracción de texto]`;
+      }
+      setAttachedFiles(prev => prev.map(f => f.id === id ? { ...f, content, loading: false } : f));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error';
+      setAttachedFiles(prev => prev.map(f => f.id === id ? { ...f, loading: false, error: msg } : f));
+    }
+  };
+
+  const handleFilesSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    Array.from(e.target.files || []).forEach(processFile);
+    e.target.value = '';
+  };
+
+  const removeFile = (id: string) => setAttachedFiles(prev => prev.filter(f => f.id !== id));
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -225,7 +326,34 @@ export function AIChatInterface({ workspaceId, channelId, userId, initialMessage
 
   const sendQuickCommand = (command: string) => {
     setShowCommands(false);
+    saveMessage(command, false);
     append({ role: 'user', content: command });
+  };
+
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = input.trim();
+    if (!text && attachedFiles.length === 0) return;
+    if (attachedFiles.some(f => f.loading)) {
+      toast('Esperá que terminen de procesarse los archivos');
+      return;
+    }
+
+    if (attachedFiles.length > 0) {
+      const fileParts = attachedFiles.map(f =>
+        f.error ? `\n\n--- Archivo: ${f.name} (error: ${f.error}) ---` :
+        `\n\n--- Archivo adjunto: ${f.name} ---\n${f.content}`
+      ).join('');
+      const fullContent = (text || 'Analizá los archivos adjuntos') + fileParts;
+      saveMessage(fullContent, false);
+      append({ role: 'user', content: fullContent });
+      setInput('');
+      setAttachedFiles([]);
+    } else {
+      saveMessage(text, false);
+      setShowCommands(false);
+      handleSubmit(e);
+    }
   };
 
   // Determine latest model used
@@ -323,10 +451,49 @@ export function AIChatInterface({ workspaceId, channelId, userId, initialMessage
 
       {/* ── Input ── */}
       <div className="border-t border-border p-3 bg-card/80 backdrop-blur flex-shrink-0">
+        {/* File chips */}
+        {attachedFiles.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mb-2 max-w-4xl mx-auto">
+            {attachedFiles.map(f => {
+              const cfg = getFileTypeConfig(f.name);
+              return (
+                <div key={f.id} className={cn(
+                  'flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs',
+                  f.error ? 'bg-red-500/10 border-red-500/30 text-red-400' : cfg.bg
+                )}>
+                  <span className={f.error ? 'text-red-400' : cfg.color}>{cfg.icon}</span>
+                  <span className="max-w-[120px] truncate font-medium">{f.name}</span>
+                  <span className="text-muted-foreground">{formatBytes(f.size)}</span>
+                  {f.loading ? (
+                    <Loader2 size={10} className="animate-spin text-muted-foreground" />
+                  ) : f.error ? (
+                    <span title={f.error}><AlertTriangle size={10} className="text-red-400" /></span>
+                  ) : (
+                    <CheckCircle2 size={10} className="text-green-400" />
+                  )}
+                  <button onClick={() => removeFile(f.id)} className="ml-0.5 text-muted-foreground hover:text-foreground transition-colors">
+                    <X size={10} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         <form
-          onSubmit={e => { setShowCommands(false); handleSubmit(e); }}
+          onSubmit={handleFormSubmit}
           className="flex items-center gap-2 max-w-4xl mx-auto"
         >
+          {/* Hidden file input */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept=".txt,.md,.pdf,.doc,.docx,.js,.ts,.tsx,.jsx,.json,.html,.css,.py,.java,.go,.rs,.c,.cpp,.cs,.rb,.php,.sh,.yaml,.yml,.sql,.jpg,.jpeg,.png,.gif,.webp"
+            onChange={handleFilesSelected}
+            className="hidden"
+          />
+
           <button
             type="button"
             onClick={() => setShowCommands(p => !p)}
@@ -341,18 +508,32 @@ export function AIChatInterface({ workspaceId, channelId, userId, initialMessage
             <Sparkles size={15} />
           </button>
 
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className={cn(
+              'p-2.5 rounded-xl border transition-all flex-shrink-0',
+              attachedFiles.length > 0
+                ? 'bg-indigo-500/15 border-indigo-500/50 text-indigo-400'
+                : 'border-border text-muted-foreground hover:bg-muted/50'
+            )}
+            title="Adjuntar archivo"
+          >
+            <Paperclip size={15} />
+          </button>
+
           <input
             ref={inputRef}
             value={input}
             onChange={handleInputChange}
-            placeholder="@IA crea sprint / asigna tarea a Juan / detecta blockers..."
+            placeholder={attachedFiles.length > 0 ? 'Instrucción para los archivos... o "guardá en el repositorio de [proyecto]"' : '@IA crea sprint / asigna tarea a Juan / detecta blockers...'}
             disabled={isLoading}
             className="flex-1 px-4 py-2.5 bg-muted/50 border border-border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500/50 transition-all disabled:opacity-50"
           />
 
           <button
             type="submit"
-            disabled={isLoading || !input.trim()}
+            disabled={isLoading || (attachedFiles.length === 0 && !input.trim()) || attachedFiles.some(f => f.loading)}
             className="p-2.5 bg-gradient-to-r from-indigo-500 to-purple-600 text-white rounded-xl hover:opacity-90 disabled:opacity-40 transition-opacity flex-shrink-0"
           >
             {isLoading ? <RefreshCw size={15} className="animate-spin" /> : <Send size={15} />}
@@ -360,7 +541,7 @@ export function AIChatInterface({ workspaceId, channelId, userId, initialMessage
         </form>
 
         <p className="text-center text-xs text-muted-foreground mt-2 opacity-60">
-          Orbi ejecuta acciones reales · Gmail · Google Meet · Supabase
+          Orbi ejecuta acciones reales · Gmail · Google Meet · Supabase · Adjuntá archivos con 📎
         </p>
       </div>
     </div>

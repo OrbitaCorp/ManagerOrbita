@@ -175,6 +175,7 @@ export async function routeAI(options: AIRouterOptions): Promise<AIRouterResult>
           system,
           maxTokens,
           temperature,
+          maxRetries: 0,
         }),
         new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error('AI request timeout')), timeoutMs)
@@ -307,15 +308,19 @@ export async function routeAIStream(
 // HELPERS
 // ============================================================
 
+function isRealKey(key: string | undefined, minLen = 30): boolean {
+  return !!key && key.length >= minLen && !key.includes('_key_aqui') && !key.includes('tu_');
+}
+
 function isProviderConfigured(provider: AIProvider): boolean {
   switch (provider) {
-    case 'groq': return !!process.env.GROQ_API_KEY;
-    case 'gemini': return !!process.env.GOOGLE_GENERATIVE_AI_API_KEY;
-    case 'deepseek': return !!process.env.DEEPSEEK_API_KEY;
-    case 'openrouter': return !!process.env.OPENROUTER_API_KEY;
-    case 'mistral': return !!process.env.MISTRAL_API_KEY;
-    case 'together': return !!process.env.TOGETHER_API_KEY;
-    case 'ollama': return true; // Local, always available if running
+    case 'groq':       return isRealKey(process.env.GROQ_API_KEY, 40);
+    case 'gemini':     return isRealKey(process.env.GOOGLE_GENERATIVE_AI_API_KEY, 30);
+    case 'deepseek':   return isRealKey(process.env.DEEPSEEK_API_KEY, 30);
+    case 'openrouter': return isRealKey(process.env.OPENROUTER_API_KEY, 40);
+    case 'mistral':    return isRealKey(process.env.MISTRAL_API_KEY, 28);
+    case 'together':   return isRealKey(process.env.TOGETHER_API_KEY, 28);
+    case 'ollama':     return true; // Local — fails gracefully if not running
     default: return false;
   }
 }
@@ -375,7 +380,6 @@ export function getFirstAvailableModel(taskType: AITaskType = 'chat'): LanguageM
       try { return createModel(modelKey); } catch { continue; }
     }
   }
-  // Fallback: try any configured provider
   for (const modelKey of Object.keys(AI_MODELS)) {
     const model = AI_MODELS[modelKey];
     if (model && isProviderConfigured(model.provider)) {
@@ -383,6 +387,53 @@ export function getFirstAvailableModel(taskType: AITaskType = 'chat'): LanguageM
     }
   }
   throw new Error('No AI providers configured. Add at least one API key to .env.local');
+}
+
+// ============================================================
+// GET ORDERED MODEL CHAIN for fallback loops
+// Returns only configured+buildable models in priority order
+// ============================================================
+
+export function getModelChain(taskType: AITaskType = 'chat'): Array<{ key: string; model: LanguageModel }> {
+  const chain = PROVIDER_CHAINS[taskType] || PROVIDER_CHAINS.chat;
+  const result: Array<{ key: string; model: LanguageModel }> = [];
+  for (const modelKey of chain) {
+    const cfg = AI_MODELS[modelKey];
+    if (!cfg || !isProviderConfigured(cfg.provider)) continue;
+    try {
+      result.push({ key: modelKey, model: createModel(modelKey) });
+    } catch { /* skip uncreatable */ }
+  }
+  return result;
+}
+
+// ============================================================
+// STREAM TEXT WITH PROVIDER FALLBACK
+// Tries each model in the chain; on 429/error moves to next
+// ============================================================
+
+export async function streamTextWithFallback(
+  taskType: AITaskType,
+  params: Omit<Parameters<typeof streamText>[0], 'model'>
+): Promise<ReturnType<typeof streamText>> {
+  const chain = getModelChain(taskType);
+  if (chain.length === 0) throw new Error('No AI providers configured');
+
+  let lastError: Error = new Error('No providers tried');
+  for (const { key, model } of chain) {
+    try {
+      const result = await streamText({ model, maxRetries: 0, ...params } as Parameters<typeof streamText>[0]);
+      return result;
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      const msg = lastError.message;
+      const isQuotaError = msg.includes('429') || msg.includes('rate limit') || msg.includes('quota') || msg.includes('Rate limit') || msg.includes('RESOURCE_EXHAUSTED');
+      console.warn(`[AI Fallback] ${key} failed${isQuotaError ? ' (quota/rate)' : ''}: ${msg.slice(0, 120)}`);
+      if (!isQuotaError) throw lastError; // Non-quota errors: fail fast, don't try next
+      continue; // Rate/quota: try next provider
+    }
+  }
+  throw lastError;
 }
 
 // ============================================================

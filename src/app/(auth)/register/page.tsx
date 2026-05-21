@@ -22,7 +22,17 @@ export default function RegisterPage() {
       provider: 'google',
       options: {
         redirectTo: `${window.location.origin}/api/auth/callback`,
-        scopes: 'email profile https://www.googleapis.com/auth/calendar',
+        scopes: [
+            'email',
+            'profile',
+            'https://www.googleapis.com/auth/calendar',
+            'https://www.googleapis.com/auth/gmail.send',
+            'https://www.googleapis.com/auth/drive.file',
+            'https://www.googleapis.com/auth/documents',
+            'https://www.googleapis.com/auth/spreadsheets',
+            'https://www.googleapis.com/auth/presentations',
+            'https://www.googleapis.com/auth/contacts.readonly',
+          ].join(' '),
       },
     });
     if (error) toast.error(error.message);

@@ -6,13 +6,13 @@ export const metadata: Metadata = { title: 'AI Chat' };
 
 export default async function ChatPage() {
   const supabase = await createServerSupabase();
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session) return null;
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return null;
 
   const { data: workspaceMember } = await supabase
     .from('workspace_members')
     .select('workspace_id, workspaces(id, name)')
-    .eq('user_id', session.user.id)
+    .eq('user_id', user.id)
     .eq('is_active', true)
     .limit(1)
     .single();
@@ -41,7 +41,7 @@ export default async function ChatPage() {
           name: 'AI Assistant',
           type: 'ai',
           is_ai_channel: true,
-          created_by: session.user.id,
+          created_by: user.id,
         })
         .select()
         .single();
@@ -49,18 +49,29 @@ export default async function ChatPage() {
     }
   }
 
+  // Cleanup messages older than 15 days (non-blocking)
+  if (channel) {
+    const cutoff = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
+    supabase
+      .from('chat_messages')
+      .delete()
+      .eq('channel_id', channel.id)
+      .lt('created_at', cutoff)
+      .then(() => {});
+  }
+
   const { data: messages } = channel ? await supabase
     .from('chat_messages')
-    .select('*')
+    .select('id, content, is_ai_response, created_at')
     .eq('channel_id', channel.id)
     .order('created_at', { ascending: true })
-    .limit(50) : { data: [] };
+    .limit(60) : { data: [] };
 
   return (
     <AIChatInterface
       workspaceId={workspace?.id || ''}
       channelId={channel?.id || ''}
-      userId={session.user.id}
+      userId={user.id}
       initialMessages={messages || []}
     />
   );

@@ -21,7 +21,7 @@ export default async function ProjectsPage() {
 
   const { data: projects } = await supabase
     .from('projects')
-    .select('*, workspace_members!owner_id(profiles(full_name, avatar_url))')
+    .select('*, profiles!owner_id(full_name, avatar_url)')
     .eq('workspace_id', workspaceId)
     .order('created_at', { ascending: false });
 

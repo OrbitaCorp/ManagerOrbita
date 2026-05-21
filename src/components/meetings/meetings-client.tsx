@@ -1,10 +1,11 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { createClientSupabase } from '@/lib/supabase/client';
 import {
   Video, Plus, Calendar, Clock, Users, Sparkles, CheckCircle2,
-  AlertCircle, FileText, ExternalLink, Play, RefreshCw, ChevronDown,
-  Bot, Upload
+  AlertCircle, ExternalLink, RefreshCw,
+  Bot, Upload, XCircle, CalendarClock, Pencil
 } from 'lucide-react';
 import { cn, formatRelative } from '@/lib/utils';
 import { toast } from 'sonner';
@@ -40,6 +41,7 @@ interface MeetingsClientProps {
   projects: Project[];
   workspaceId: string;
   userId: string;
+  initialSelectedMeetingId?: string;
 }
 
 const MEETING_TYPES = [
@@ -51,9 +53,11 @@ const MEETING_TYPES = [
   { value: 'one_on_one', label: '1:1', duration: 30 },
 ];
 
-export function MeetingsClient({ meetings: initialMeetings, projects, workspaceId, userId }: MeetingsClientProps) {
+export function MeetingsClient({ meetings: initialMeetings, projects, workspaceId, userId, initialSelectedMeetingId }: MeetingsClientProps) {
   const [meetings, setMeetings] = useState(initialMeetings);
-  const [selectedMeeting, setSelectedMeeting] = useState<Meeting | null>(null);
+  const [selectedMeeting, setSelectedMeeting] = useState<Meeting | null>(
+    initialSelectedMeetingId ? (initialMeetings.find(m => m.id === initialSelectedMeetingId) ?? null) : null
+  );
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [transcript, setTranscript] = useState('');
@@ -66,11 +70,43 @@ export function MeetingsClient({ meetings: initialMeetings, projects, workspaceI
     time: '09:00', duration: 60,
   });
 
+  const [showRescheduleForm, setShowRescheduleForm] = useState(false);
+  const [rescheduleForm, setRescheduleForm] = useState({ date: '', time: '', duration: 60, newTitle: '' });
+  const [actionLoading, setActionLoading] = useState<string | null>(null); // 'cancel' | 'reschedule'
+  const [confirmCancel, setConfirmCancel] = useState(false);
+
+  // Real-time sync: pick up meetings created via AI chat or other clients
+  useEffect(() => {
+    const supabase = createClientSupabase();
+    const channel = supabase
+      .channel('meetings-rt')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'meetings', filter: `workspace_id=eq.${workspaceId}` },
+        (payload) => {
+          setMeetings(prev => {
+            if (prev.some(m => m.id === (payload.new as Meeting).id)) return prev;
+            return [payload.new as Meeting, ...prev];
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'meetings', filter: `workspace_id=eq.${workspaceId}` },
+        (payload) => {
+          setMeetings(prev => prev.map(m => m.id === (payload.new as Meeting).id ? { ...m, ...payload.new as Meeting } : m));
+          setSelectedMeeting(prev => prev?.id === (payload.new as Meeting).id ? { ...prev, ...payload.new as Meeting } : prev);
+        }
+      )
+      .subscribe();
+    return () => { supabase.removeChannel(channel); };
+  }, [workspaceId]);
+
   const today = new Date();
   const filteredMeetings = meetings.filter(m => {
     const d = new Date(m.scheduled_start);
-    if (filter === 'upcoming') return d >= today;
-    if (filter === 'past') return d < today;
+    if (filter === 'upcoming') return d >= today && m.status !== 'cancelled';
+    if (filter === 'past') return d < today || m.status === 'cancelled';
     return true;
   });
 
@@ -147,6 +183,59 @@ export function MeetingsClient({ meetings: initialMeetings, projects, workspaceI
       toast.error('Error al procesar la transcripción');
     } finally {
       setProcessingId(null);
+    }
+  };
+
+  const handleCancelMeeting = async (meetingId: string) => {
+    if (!confirmCancel) { setConfirmCancel(true); return; }
+    setActionLoading('cancel');
+    try {
+      const res = await fetch(`/api/mcp/meeting`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'cancelMeeting', meetingId, workspaceId }),
+      });
+      if (!res.ok) throw new Error();
+      setMeetings(prev => prev.map(m => m.id === meetingId ? { ...m, status: 'cancelled' } : m));
+      setSelectedMeeting(prev => prev?.id === meetingId ? { ...prev, status: 'cancelled' } : prev);
+      setConfirmCancel(false);
+      toast.success('Reunión cancelada · asistentes notificados');
+    } catch {
+      toast.error('Error al cancelar la reunión');
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const handleRescheduleMeeting = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedMeeting || !rescheduleForm.date || !rescheduleForm.time) return;
+    setActionLoading('reschedule');
+    const newStart = new Date(`${rescheduleForm.date}T${rescheduleForm.time}`);
+    const newEnd = new Date(newStart.getTime() + rescheduleForm.duration * 60000);
+    try {
+      const res = await fetch('/api/mcp/meeting', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'rescheduleMeeting',
+          meetingId: selectedMeeting.id,
+          workspaceId,
+          newStart: newStart.toISOString(),
+          newEnd: newEnd.toISOString(),
+          newTitle: rescheduleForm.newTitle || undefined,
+        }),
+      });
+      if (!res.ok) throw new Error();
+      const updated = await res.json();
+      setMeetings(prev => prev.map(m => m.id === updated.id ? { ...m, ...updated } : m));
+      setSelectedMeeting(prev => prev?.id === updated.id ? { ...prev, ...updated } : prev);
+      setShowRescheduleForm(false);
+      toast.success('Reunión reprogramada · asistentes notificados');
+    } catch {
+      toast.error('Error al reprogramar');
+    } finally {
+      setActionLoading(null);
     }
   };
 
@@ -316,7 +405,7 @@ export function MeetingsClient({ meetings: initialMeetings, projects, workspaceI
 
             {/* Actions */}
             <div className="flex gap-2 flex-wrap">
-              {selectedMeeting.google_meet_url && (
+              {selectedMeeting.google_meet_url && selectedMeeting.status !== 'cancelled' && (
                 <a href={selectedMeeting.google_meet_url} target="_blank" rel="noopener noreferrer"
                   className="flex items-center gap-2 px-4 py-2 bg-green-500 text-white rounded-lg text-sm font-medium hover:bg-green-600 transition-colors">
                   <Video size={14} />
@@ -324,14 +413,105 @@ export function MeetingsClient({ meetings: initialMeetings, projects, workspaceI
                   <ExternalLink size={12} />
                 </a>
               )}
-              <button
-                onClick={() => setShowTranscriptInput(!showTranscriptInput)}
-                className="flex items-center gap-2 px-4 py-2 bg-indigo-500/10 border border-indigo-500/30 text-indigo-500 rounded-lg text-sm hover:bg-indigo-500/20 transition-colors"
-              >
-                <Upload size={14} />
-                Subir transcripción
-              </button>
+              {selectedMeeting.status !== 'cancelled' && (
+                <>
+                  <button
+                    onClick={() => { setShowRescheduleForm(!showRescheduleForm); setConfirmCancel(false); setRescheduleForm({ date: selectedMeeting.scheduled_start.split('T')[0], time: new Date(selectedMeeting.scheduled_start).toTimeString().slice(0,5), duration: Math.round((new Date(selectedMeeting.scheduled_end).getTime() - new Date(selectedMeeting.scheduled_start).getTime()) / 60000), newTitle: '' }); }}
+                    className="flex items-center gap-2 px-4 py-2 bg-indigo-500/10 border border-indigo-500/30 text-indigo-400 rounded-lg text-sm hover:bg-indigo-500/20 transition-colors"
+                  >
+                    <CalendarClock size={14} />
+                    Reprogramar
+                  </button>
+                  <button
+                    onClick={() => handleCancelMeeting(selectedMeeting.id)}
+                    disabled={actionLoading === 'cancel'}
+                    className={cn(
+                      'flex items-center gap-2 px-4 py-2 rounded-lg text-sm transition-colors',
+                      confirmCancel
+                        ? 'bg-red-500 text-white hover:bg-red-600'
+                        : 'bg-red-500/10 border border-red-500/30 text-red-400 hover:bg-red-500/20'
+                    )}
+                  >
+                    {actionLoading === 'cancel' ? <RefreshCw size={14} className="animate-spin" /> : <XCircle size={14} />}
+                    {confirmCancel ? '¿Confirmar cancelación?' : 'Cancelar reunión'}
+                  </button>
+                  {confirmCancel && (
+                    <button onClick={() => setConfirmCancel(false)} className="px-3 py-2 text-xs text-muted-foreground hover:text-foreground border border-border rounded-lg">
+                      No cancelar
+                    </button>
+                  )}
+                </>
+              )}
+              {selectedMeeting.status !== 'cancelled' && (
+                <button
+                  onClick={() => setShowTranscriptInput(!showTranscriptInput)}
+                  className="flex items-center gap-2 px-4 py-2 bg-muted/50 border border-border text-muted-foreground rounded-lg text-sm hover:bg-muted transition-colors"
+                >
+                  <Upload size={14} />
+                  Subir transcripción
+                </button>
+              )}
+              {selectedMeeting.status === 'cancelled' && (
+                <span className="flex items-center gap-2 px-4 py-2 bg-red-500/10 border border-red-500/20 text-red-400 rounded-lg text-sm">
+                  <XCircle size={14} />
+                  Reunión cancelada
+                </span>
+              )}
             </div>
+
+            {/* Reschedule form */}
+            {showRescheduleForm && selectedMeeting.status !== 'cancelled' && (
+              <form onSubmit={handleRescheduleMeeting} className="p-4 bg-indigo-500/5 border border-indigo-500/20 rounded-xl space-y-3">
+                <h3 className="font-medium text-sm flex items-center gap-2">
+                  <CalendarClock size={15} className="text-indigo-400" />
+                  Reprogramar reunión
+                </h3>
+                <div>
+                  <label className="text-xs text-muted-foreground block mb-1">Nuevo título (opcional)</label>
+                  <div className="relative">
+                    <Pencil size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                    <input
+                      type="text"
+                      value={rescheduleForm.newTitle}
+                      onChange={e => setRescheduleForm(p => ({ ...p, newTitle: e.target.value }))}
+                      placeholder={selectedMeeting.title}
+                      className="w-full pl-8 pr-3 py-2 bg-muted/50 border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/50"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="text-xs text-muted-foreground block mb-1">Fecha</label>
+                    <input type="date" required value={rescheduleForm.date}
+                      onChange={e => setRescheduleForm(p => ({ ...p, date: e.target.value }))}
+                      className="w-full px-3 py-2 bg-muted/50 border border-border rounded-lg text-sm focus:outline-none" />
+                  </div>
+                  <div>
+                    <label className="text-xs text-muted-foreground block mb-1">Hora</label>
+                    <input type="time" required value={rescheduleForm.time}
+                      onChange={e => setRescheduleForm(p => ({ ...p, time: e.target.value }))}
+                      className="w-full px-3 py-2 bg-muted/50 border border-border rounded-lg text-sm focus:outline-none" />
+                  </div>
+                  <div>
+                    <label className="text-xs text-muted-foreground block mb-1">Duración (min)</label>
+                    <input type="number" min={15} max={480} value={rescheduleForm.duration}
+                      onChange={e => setRescheduleForm(p => ({ ...p, duration: parseInt(e.target.value) || 60 }))}
+                      className="w-full px-3 py-2 bg-muted/50 border border-border rounded-lg text-sm focus:outline-none" />
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <button type="submit" disabled={actionLoading === 'reschedule'}
+                    className="flex items-center gap-2 px-4 py-2 bg-indigo-500 text-white rounded-lg text-sm font-medium hover:bg-indigo-600 disabled:opacity-60 transition-colors">
+                    {actionLoading === 'reschedule' ? <RefreshCw size={14} className="animate-spin" /> : <CalendarClock size={14} />}
+                    Confirmar reprogramación
+                  </button>
+                  <button type="button" onClick={() => setShowRescheduleForm(false)}
+                    className="px-4 py-2 border border-border rounded-lg text-sm hover:bg-muted/50">
+                    Cancelar
+                  </button>
+                </div>
+              </form>
+            )}
 
             {/* Transcript Input */}
             {showTranscriptInput && (

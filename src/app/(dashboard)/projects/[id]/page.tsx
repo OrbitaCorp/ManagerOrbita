@@ -1,7 +1,7 @@
 import { createServerSupabase } from '@/lib/supabase/server';
 import { redirect, notFound } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowLeft, Zap, Plus, Users, BarChart3 } from 'lucide-react';
+import { ArrowLeft, Zap, Plus, Users, BarChart3, Kanban, FolderOpen } from 'lucide-react';
 import { KanbanBoard, Task } from '@/components/scrum/kanban-board';
 import { cn } from '@/lib/utils';
 
@@ -79,6 +79,23 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
                 </Link>
               </div>
             )}
+            {/* Tabs */}
+            <div className="flex items-center gap-1 bg-muted/50 rounded-lg p-1">
+              <Link
+                href={`/projects/${id}`}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md bg-background text-foreground font-medium shadow-sm"
+              >
+                <Kanban size={12} />
+                Tablero
+              </Link>
+              <Link
+                href={`/projects/${id}/knowledge`}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <FolderOpen size={12} />
+                Repositorio
+              </Link>
+            </div>
             <Link
               href={`/projects/${id}/settings`}
               className="px-3 py-1.5 text-sm border border-border rounded-lg hover:bg-muted transition-colors text-muted-foreground"

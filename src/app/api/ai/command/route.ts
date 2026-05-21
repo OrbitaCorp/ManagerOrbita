@@ -36,8 +36,8 @@ Acciones disponibles:
 export async function POST(req: NextRequest) {
   try {
     const supabase = await createServerSupabase();
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
     const { command, workspaceId, projectId, sprintId } = await req.json();
 
@@ -88,7 +88,7 @@ export async function POST(req: NextRequest) {
           title: params.title as string || command.replace(/crea? tarea?/i, '').trim(),
           priority: params.priority as string || 'medium',
           aiEnhance: params.aiEnhance as boolean ?? true,
-          createdBy: session.user.id,
+          createdBy: user.id,
           source: 'ai',
         });
         response = `✅ **Tarea creada**: ${task.title}\n🎯 Prioridad: ${task.priority}\n📍 Estado: ${task.status}${task.story_points ? `\n⭐ Story points: ${task.story_points}` : ''}`;
@@ -172,7 +172,7 @@ export async function POST(req: NextRequest) {
         const meeting = await createMeeting({
           workspaceId,
           projectId,
-          organizerId: session.user.id,
+          organizerId: user.id,
           title: params.title as string || 'Reunión del equipo',
           type: (params.type as string) || 'general',
           scheduledStart: startTime.toISOString(),
